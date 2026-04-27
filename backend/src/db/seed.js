@@ -8,10 +8,14 @@ const bcrypt = require('bcryptjs');
 const dotenv = require('dotenv');
 const path = require('path');
 
-dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
 const client = new DynamoDBClient({
   region: process.env.AWS_REGION || 'ap-south-1',
+  credentials: {
+    accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+  },
   ...(process.env.DYNAMODB_ENDPOINT ? { endpoint: process.env.DYNAMODB_ENDPOINT } : {}),
 });
 const docClient = DynamoDBDocumentClient.from(client, {
@@ -51,9 +55,9 @@ async function seed() {
 
   // ─── Students ──────────────────────────────────
   const students = [
-    { studentId: 's0000000-0000-0000-0000-000000000001', user_id: 'u0000000-0000-0000-0000-000000000020', gr_number: 'GR2024001', roll_number: '101', division: 'A', semester: 4, department_id: 'd0000000-0000-0000-0000-000000000001', admission_year: 2024, created_at: now, updated_at: now },
-    { studentId: 's0000000-0000-0000-0000-000000000002', user_id: 'u0000000-0000-0000-0000-000000000021', gr_number: 'GR2024002', roll_number: '102', division: 'A', semester: 4, department_id: 'd0000000-0000-0000-0000-000000000001', admission_year: 2024, created_at: now, updated_at: now },
-    { studentId: 's0000000-0000-0000-0000-000000000003', user_id: 'u0000000-0000-0000-0000-000000000022', gr_number: 'GR2024003', roll_number: '103', division: 'A', semester: 4, department_id: 'd0000000-0000-0000-0000-000000000001', admission_year: 2024, created_at: now, updated_at: now },
+    { studentId: 's0000000-0000-0000-0000-000000000001', name: 'Aarav Patel', user_id: 'u0000000-0000-0000-0000-000000000020', gr_number: 'GR2024001', roll_number: '101', division: 'A', semester: 4, department_id: 'd0000000-0000-0000-0000-000000000001', admission_year: 2024, created_at: now, updated_at: now },
+    { studentId: 's0000000-0000-0000-0000-000000000002', name: 'Priya Desai', user_id: 'u0000000-0000-0000-0000-000000000021', gr_number: 'GR2024002', roll_number: '102', division: 'A', semester: 4, department_id: 'd0000000-0000-0000-0000-000000000001', admission_year: 2024, created_at: now, updated_at: now },
+    { studentId: 's0000000-0000-0000-0000-000000000003', name: 'Rahul Mehta', user_id: 'u0000000-0000-0000-0000-000000000022', gr_number: 'GR2024003', roll_number: '103', division: 'A', semester: 4, department_id: 'd0000000-0000-0000-0000-000000000001', admission_year: 2024, created_at: now, updated_at: now },
   ];
   for (const s of students) { await put('Students', s); console.log(`  → Student: ${s.gr_number}`); }
 

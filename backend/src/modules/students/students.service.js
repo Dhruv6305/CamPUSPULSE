@@ -50,15 +50,16 @@ async function listStudents({ search, department, page = 1, limit = 50 }) {
 
     enriched.push({
       id: s.studentId,
-      user_id: s.user_id,
+      user_id: s.user_id || null,
+      name: s.name || user?.full_name || 'N/A',
       gr_number: s.gr_number,
       roll_number: s.roll_number,
       division: s.division,
       semester: s.semester,
-      full_name: user?.full_name || 'N/A',
+      full_name: s.name || user?.full_name || 'N/A',
       email: user?.email || 'N/A',
       phone: user?.phone,
-      is_active: user?.is_active,
+      is_active: user ? user.is_active : true,
       department_name: dept?.name || 'N/A',
       department_code: dept?.code,
       attendance_summary: s.attendance_summary || { overall_pct: 0, total_sessions: 0 },
@@ -105,8 +106,8 @@ async function getStudentDetail(studentId) {
   const student = await getItem('Students', { studentId });
   if (!student) throw new AppError('Student not found', 404);
 
-  const user = await getItem('Users', { userId: student.user_id });
-  const dept = await getItem('Departments', { departmentId: student.department_id });
+  const user = student.user_id ? await getItem('Users', { userId: student.user_id }) : null;
+  const dept = student.department_id ? await getItem('Departments', { departmentId: student.department_id }) : null;
 
   // Get attendance records for this student via GSI
   const records = await queryItems('AttendanceRecords', {
@@ -123,16 +124,17 @@ async function getStudentDetail(studentId) {
 
   return {
     id: student.studentId,
+    name: student.name || user?.full_name,
     gr_number: student.gr_number,
     roll_number: student.roll_number,
     division: student.division,
     semester: student.semester,
-    user_id: student.user_id,
+    user_id: student.user_id || null,
     department_id: student.department_id,
-    full_name: user?.full_name,
-    email: user?.email,
+    full_name: student.name || user?.full_name,
+    email: user?.email || 'N/A',
     phone: user?.phone,
-    is_active: user?.is_active,
+    is_active: user ? user.is_active : true,
     department_name: dept?.name,
     department_code: dept?.code,
     attendance_summary: {
@@ -160,29 +162,42 @@ async function createStudent(data) {
   }
 
   const studentId = uuidv4();
-  const userId = uuidv4();
   const now = new Date().toISOString();
 
-  // Create User first
-  const password_hash = await bcrypt.hash('Password123!', 12);
-  const user = {
-    userId,
-    email: data.email || `student_${Date.now()}@campuspulse.edu`,
-    password_hash,
-    role: 'student',
-    full_name: data.full_name || 'Unknown Student',
-    phone: null,
-    is_active: data.is_active !== false,
-    last_login: null,
-    created_at: now,
-    updated_at: now,
-  };
-  await putItem('Users', user);
+  // Create User account to allow login
+  let userId;
+  const existingUsers = await queryItems('Users', {
+    IndexName: 'EmailIndex',
+    KeyConditionExpression: 'email = :email',
+    ExpressionAttributeValues: { ':email': data.email?.trim().toLowerCase() || '' },
+    Limit: 1
+  });
+
+  if (existingUsers.length > 0) {
+    userId = existingUsers[0].userId;
+  } else {
+    userId = uuidv4();
+    const password_hash = await bcrypt.hash('Password123!', 12);
+    const user = {
+      userId,
+      email: data.email || `student_${Date.now()}@campuspulse.edu`,
+      password_hash,
+      role: 'student',
+      full_name: data.full_name || data.name || 'Unknown Student',
+      phone: data.phone || null,
+      is_active: data.is_active !== false,
+      last_login: null,
+      created_at: now,
+      updated_at: now,
+    };
+    await putItem('Users', user);
+  }
 
   // Create Student
   const student = {
     studentId,
     user_id: userId,
+    name: data.name || data.full_name || 'Unknown Student',
     department_id: data.department_id || 'd0000000-0000-0000-0000-000000000001',
     gr_number: data.gr_number,
     roll_number: data.roll_number,
@@ -192,7 +207,7 @@ async function createStudent(data) {
     updated_at: now,
   };
   await putItem('Students', student);
-  return { id: studentId, ...student, full_name: data.full_name, email: data.email };
+  return { id: studentId, ...student, full_name: student.name };
 }
 
 async function updateStudent(id, data) {
@@ -214,7 +229,7 @@ async function updateStudent(id, data) {
   if (!existing) throw new AppError('Student not found', 404);
 
   // Update User if needed
-  if (data.full_name || data.email || data.is_active !== undefined) {
+  if (existing.user_id && (data.full_name || data.email || data.is_active !== undefined)) {
     const userUpdates = [];
     const userValues = { ':now': new Date().toISOString() };
     const userNames = {};

@@ -308,10 +308,11 @@ async function listFaculties() {
     enriched.push({
       ...f,
       id: f.facultyId,
-      full_name: user?.full_name || 'N/A',
+      user_id: f.user_id || null,
+      full_name: f.name || user?.full_name || 'N/A',
       email: user?.email || 'N/A',
       phone: user?.phone || 'N/A',
-      is_active: user?.is_active,
+      is_active: user ? user.is_active : true,
       department_name: dept ? dept.name : (f.department || 'N/A'),
     });
   }
@@ -333,8 +334,8 @@ async function createFaculty(data) {
     }
 
     const now = new Date().toISOString();
-
-    // Check if user already exists with this email
+    
+    // Create User account to allow login
     let userId;
     const existingUsers = await queryItems('Users', {
       IndexName: 'EmailIndex',
@@ -345,7 +346,6 @@ async function createFaculty(data) {
 
     if (existingUsers.length > 0) {
       userId = existingUsers[0].userId;
-      console.log(`[FacultyService] Found existing user [${userId}] for email ${data.email}`);
     } else {
       userId = uuidv4();
       const password_hash = await bcrypt.hash('Password123!', 12);
@@ -354,7 +354,7 @@ async function createFaculty(data) {
         email: data.email || `faculty_${Date.now()}@campuspulse.edu`,
         password_hash,
         role: 'faculty',
-        full_name: data.full_name || 'Unknown Faculty',
+        full_name: data.full_name || data.name || 'Unknown Faculty',
         phone: data.phone || null,
         is_active: data.is_active !== false,
         last_login: null,
@@ -365,9 +365,12 @@ async function createFaculty(data) {
     }
 
     const facultyId = uuidv4();
+    
+    // Create Faculty
     const faculty = {
       facultyId,
       user_id: userId,
+      name: data.name || data.full_name || 'Unknown Faculty',
       department_id: data.department_id || 'd0000000-0000-0000-0000-000000000001',
       employee_id: data.employee_id || `FAC_${Date.now()}`,
       designation: data.designation || 'Faculty Member',
@@ -375,7 +378,7 @@ async function createFaculty(data) {
       updated_at: now,
     };
     await putItem('Faculty', faculty);
-    return { id: facultyId, ...faculty, full_name: data.full_name, email: data.email, phone: data.phone, is_active: data.is_active };
+    return { id: facultyId, ...faculty, full_name: faculty.name };
   } catch (err) {
     console.error('[FacultyService] Error creating faculty:', err);
     throw err;
@@ -401,7 +404,7 @@ async function updateFaculty(id, data) {
   const existing = await getItem('Faculty', { facultyId: id });
   if (!existing) throw new AppError('Faculty not found', 404);
 
-  if (data.full_name || data.email || data.phone || data.is_active !== undefined) {
+  if (existing.user_id && (data.full_name || data.email || data.phone || data.is_active !== undefined)) {
     const userUpdates = [];
     const userValues = { ':now': new Date().toISOString() };
     const userNames = {};

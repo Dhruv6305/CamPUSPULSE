@@ -27,6 +27,10 @@ let docClient = null;
 if (!USE_MOCK && DB_TYPE === 'dynamodb') {
   const client = new DynamoDBClient({
     region: env.aws.region,
+    credentials: {
+      accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+      secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+    },
     ...(env.aws.endpoint ? { endpoint: env.aws.endpoint } : {}),
   });
   docClient = DynamoDBDocumentClient.from(client, {
@@ -97,8 +101,8 @@ function reverseMap(table, item) {
 // Valid columns for SQL tables (prevents 500 errors from extra DynamoDB fields)
 const TABLE_COLUMNS = {
   'users': ['id', 'email', 'password_hash', 'role', 'full_name', 'phone', 'is_active', 'last_login', 'created_at', 'updated_at'],
-  'students': ['id', 'user_id', 'gr_number', 'roll_number', 'division', 'semester', 'department_id', 'admission_year', 'created_at', 'updated_at'],
-  'faculty': ['id', 'user_id', 'employee_id', 'department_id', 'designation', 'created_at', 'updated_at'],
+  'students': ['id', 'user_id', 'name', 'gr_number', 'roll_number', 'division', 'semester', 'department_id', 'admission_year', 'created_at', 'updated_at'],
+  'faculty': ['id', 'user_id', 'name', 'employee_id', 'department_id', 'designation', 'created_at', 'updated_at'],
   'departments': ['id', 'name', 'code', 'created_at', 'updated_at'],
   'courses': ['id', 'name', 'code', 'department_id', 'semester', 'credits', 'created_at', 'updated_at'],
   'enrollments': ['id', 'student_id', 'course_id', 'academic_year', 'created_at'],
@@ -155,7 +159,7 @@ async function putItem(table, item) {
     cleanItem = filterSqlColumns(t, cleanItem);
 
     console.log(`[Supabase Put] Table: ${t}, Payload:`, cleanItem);
-    const { data, error } = await supabase.from(t).upsert(cleanItem).select().single();
+    const { data, error } = await supabase.from(t).upsert(cleanItem).select().maybeSingle();
     if (error) {
       console.error(`Supabase putItem error [${t}]:`, error);
       throw error;
@@ -186,17 +190,17 @@ async function updateItem(table, key, updateExpression, expressionValues, expres
     
     const cleanUpdateData = filterSqlColumns(t, updateData);
     
-    const { data, error } = await supabase.from(t).update(cleanUpdateData).match(mappedKey).select().single();
+    const { data, error } = await supabase.from(t).update(cleanUpdateData).match(mappedKey).select().maybeSingle();
     if (error) {
       console.error(`Supabase updateItem error [${t}]:`, error);
       throw error;
     }
-    return reverseMap(t, data);
+    return reverseMap(t, data || {});
   }
   
   const params = { TableName: tableName(table), Key: key, UpdateExpression: updateExpression, ReturnValues: 'ALL_NEW' };
   if (expressionValues) params.ExpressionAttributeValues = expressionValues;
-  if (expressionNames) params.ExpressionAttributeNames = expressionNames;
+  if (expressionNames && Object.keys(expressionNames).length > 0) params.ExpressionAttributeNames = expressionNames;
   const result = await docClient.send(new UpdateCommand(params));
   return result.Attributes;
 }
@@ -205,7 +209,7 @@ async function deleteItem(table, key) {
   if (DB_TYPE === 'supabase') {
     const t = tableName(table);
     const mappedKey = mapKeys(t, key);
-    const { data, error } = await supabase.from(t).delete().match(mappedKey).select().single();
+    const { data, error } = await supabase.from(t).delete().match(mappedKey).select().maybeSingle();
     if (error) return null;
     return reverseMap(t, data);
   }
@@ -213,23 +217,65 @@ async function deleteItem(table, key) {
   return result.Attributes || null;
 }
 
+/**
+ * Applies a DynamoDB expression string to a Supabase query builder.
+ * Handles: =, >=, <=, >, <, begins_with(), AND compound conditions.
+ */
+function applyExpressionToQuery(query, expression, exprNames, exprValues) {
+  if (!expression || !exprValues) return query;
+  const parts = expression.split(/\bAND\b/i).map(p => p.trim());
+  for (const part of parts) {
+    // begins_with(#key, :val) or begins_with(key, :val)
+    const bwMatch = part.match(/begins_with\s*\(\s*([^,]+)\s*,\s*([^)]+)\s*\)/i);
+    if (bwMatch) {
+      const rawKey = bwMatch[1].trim();
+      const vp = bwMatch[2].trim();
+      const realKey = exprNames?.[rawKey] || rawKey.replace(/^#/, '');
+      const realValue = exprValues[vp];
+      if (realValue !== undefined) query = query.ilike(realKey, `${realValue}%`);
+      continue;
+    }
+    // operator conditions: >=, <=, >, <, =
+    const opMatch = part.match(/^([^><=!]+)(>=|<=|>|<|=)(.+)$/);
+    if (opMatch) {
+      const rawKey = opMatch[1].trim();
+      const op = opMatch[2].trim();
+      const vp = opMatch[3].trim();
+      const realKey = exprNames?.[rawKey] || rawKey.replace(/^#/, '');
+      const realValue = exprValues[vp];
+      if (realValue !== undefined) {
+        if (op === '=')  query = query.eq(realKey, realValue);
+        else if (op === '>=') query = query.gte(realKey, realValue);
+        else if (op === '<=') query = query.lte(realKey, realValue);
+        else if (op === '>')  query = query.gt(realKey, realValue);
+        else if (op === '<')  query = query.lt(realKey, realValue);
+      }
+    }
+  }
+  return query;
+}
+
 async function queryItems(table, params) {
   if (DB_TYPE === 'supabase') {
     const t = tableName(table);
     let query = supabase.from(t).select('*');
-    
-    if (params.IndexName && params.KeyConditionExpression) {
-      const condition = params.KeyConditionExpression;
-      if (condition.includes('=')) {
-        const [k, vPlaceholder] = condition.split('=').map(s => s.trim());
-        const realKey = params.ExpressionAttributeNames?.[k] || k;
-        const realValue = params.ExpressionAttributeValues[vPlaceholder];
-        query = query.eq(realKey, realValue);
-      }
+    const exprNames = params.ExpressionAttributeNames || {};
+    const exprValues = params.ExpressionAttributeValues || {};
+
+    // Apply KeyConditionExpression (primary filter)
+    if (params.KeyConditionExpression) {
+      query = applyExpressionToQuery(query, params.KeyConditionExpression, exprNames, exprValues);
+    }
+    // Apply additional FilterExpression
+    if (params.FilterExpression) {
+      query = applyExpressionToQuery(query, params.FilterExpression, exprNames, exprValues);
     }
 
     const { data, error } = await query;
-    if (error) return [];
+    if (error) {
+      console.error(`Supabase queryItems error [${t}]:`, error);
+      return [];
+    }
     return (data || []).map(item => reverseMap(t, item));
   }
   
@@ -241,21 +287,21 @@ async function scanItems(table, params = {}) {
   if (DB_TYPE === 'supabase') {
     const t = tableName(table);
     let query = supabase.from(t).select('*');
-    
-    if (params.FilterExpression && params.ExpressionAttributeValues) {
-      const parts = params.FilterExpression.split('AND').map(p => p.trim());
-      for (const part of parts) {
-        if (part.includes('=')) {
-          const [k, vPlaceholder] = part.split('=').map(s => s.trim());
-          const realKey = params.ExpressionAttributeNames?.[k] || k;
-          const realValue = params.ExpressionAttributeValues[vPlaceholder];
-          if (realValue !== undefined) query = query.eq(realKey, realValue);
-        }
-      }
+
+    if (params.FilterExpression) {
+      query = applyExpressionToQuery(
+        query,
+        params.FilterExpression,
+        params.ExpressionAttributeNames || {},
+        params.ExpressionAttributeValues || {}
+      );
     }
 
     const { data, error } = await query;
-    if (error) return [];
+    if (error) {
+      console.error(`Supabase scanItems error [${t}]:`, error);
+      return [];
+    }
     return (data || []).map(item => reverseMap(t, item));
   }
 
